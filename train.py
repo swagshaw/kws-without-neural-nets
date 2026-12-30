@@ -4,7 +4,7 @@
     python train.py fit                      # writes model.npz
 
 PyTorch is used as a matrix library. The default size needs about 40 GB of GPU memory (or RAM, slowly);
---dims 200 needs far less and loses under one point.
+--dims 200 needs far less, at some cost in accuracy.
 """
 import argparse
 import glob

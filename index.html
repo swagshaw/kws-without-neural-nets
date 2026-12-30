@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyword Spotting Without Neural Nets</title>
+<meta name="description" content="Say one of ten words. Hand-written features and closed-form least squares recognise it, in your browser.">
+<style>
+:root { --ink: #1c2321; --soft: #5d6865; --line: #d5dbd8; --paper: #f6f8f7; --card: #fff; --hit: #0b6e5f; --bar: #b9c7c3; }
+@media (prefers-color-scheme: dark) {
+  :root { --ink: #e6ecea; --soft: #9aa7a3; --line: #33403c; --paper: #141a18; --card: #1c2422; --hit: #4fc3ae; --bar: #45534f; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, "PingFang SC", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 40px 20px 56px; }
+h1 { font-size: clamp(26px, 4.5vw, 38px); line-height: 1.15; margin: 0 0 10px; letter-spacing: -.02em; text-wrap: balance; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+p { margin: 0 0 12px; max-width: 68ch; }
+a { color: var(--hit); }
+.soft { color: var(--soft); font-size: 14px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 10px; }
+button, .file { font: inherit; padding: 9px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+  color: var(--ink); cursor: pointer; }
+button:hover:enabled, .file:hover { border-color: var(--hit); }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, .file:focus-within { outline: 2px solid var(--hit); outline-offset: 2px; }
+#listen { background: var(--hit); border-color: var(--hit); color: var(--paper); font-weight: 600; }
+.file input { position: absolute; opacity: 0; width: 1px; }
+#samples { display: flex; flex-wrap: wrap; gap: 6px; }
+#samples button { padding: 4px 11px; font-size: 14px; }
+.panel { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 22px; padding: 22px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 12px; }
+@media (max-width: 720px) { .panel { grid-template-columns: 1fr; } }
+#word { font-size: 52px; font-weight: 700; line-height: 1.15; min-height: 60px; }
+#status { min-height: 21px; margin-bottom: 14px; }
+.row { display: grid; grid-template-columns: 76px 1fr 44px; gap: 10px; align-items: center; font-size: 14px; line-height: 23px; }
+.track { height: 9px; border-radius: 3px; background: var(--paper); overflow: hidden; }
+.track i { display: block; height: 100%; width: 0; background: var(--bar); transition: width .15s; }
+.row.top { font-weight: 600; } .row.top i { background: var(--hit); }
+.row span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+canvas { display: block; width: 100%; height: 118px; border-radius: 6px; background: #10201d; margin-bottom: 4px; }
+figure { margin: 0 0 16px; } figcaption { font-size: 13px; color: var(--soft); }
+section { margin-top: 34px; } ol { padding-left: 20px; max-width: 70ch; } li { margin-bottom: 6px; }
+@media (prefers-reduced-motion: reduce) { .track i { transition: none; } }
+</style>
+<main>
+  <h1>Keyword Spotting Without Neural Nets</h1>
+  <p>Say <b>yes, no, up, down, left, right, on, off, stop</b> or <b>go</b>. Hand-written features and least squares pick
+    the word. No neural network, no gradient descent, and your audio stays in this page.</p>
+  <div class="controls">
+    <button id="listen" disabled>Start listening</button>
+    <label class="file">Open an audio file<input id="file" type="file" accept="audio/*" disabled></label>
+  </div>
+  <p class="soft">Or try a recording from the validation set:</p>
+  <div id="samples"></div>
+  <div class="panel">
+    <div>
+      <div id="word" aria-live="polite">&nbsp;</div>
+      <div id="status" class="soft" role="status">Loading Python</div>
+      <div id="bars"></div>
+      <p class="soft" style="margin-top:12px">Scores are regression outputs, not probabilities. Targets were +1 and -1.</p>
+    </div>
+    <div>
+      <figure><canvas id="wave"></canvas><figcaption>One second of sound</figcaption></figure>
+      <figure><canvas id="heard"></canvas><figcaption>Log-mel picture: time across, pitch upwards</figcaption></figure>
+      <figure><canvas id="aligned"></canvas><figcaption>The same word, centred and stretched towards a standard length</figcaption></figure>
+    </div>
+  </div>
+  <section>
+    <h2>What happens to each clip</h2>
+    <ol>
+      <li>The sound becomes a small picture. One rule centres the word and evens out its length.</li>
+      <li>Fixed formulas measure which way the edges in the picture run, and which direction follows which.</li>
+      <li>Those 8,036 numbers are projected to 340, and a degree-2 polynomial scores the 12 classes.</li>
+      <li>One more rule: a clip whose loudness never rises or falls is probably background.</li>
+    </ol>
+    <p>On the official 12-class test set of Speech Commands v2, the balanced accuracy is <b>95.96%</b>.
+      The page runs the same <a href="kws.py">kws.py</a> that produced this number.
+      <a href="https://github.com/swagshaw/kws-without-neural-nets">Code and results on GitHub</a></p>
+    <p class="soft">Sample clips: Speech Commands v0.02 by Google, CC BY 4.0.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id), RATE = 16000;
+const NAMES = "yes no up down left right on off stop go silence unknown".split(" ");
+const worker = new Worker("worker.js"), waiting = new Map();
+let ids = 0, mic = null, isReady = false;
+const say = (text) => { $("status").textContent = text; };
+
+$("bars").innerHTML = NAMES.map((n) => `<div class="row"><span>${n}</span><div class="track"><i></i></div><span></span></div>`).join("");
+$("samples").innerHTML = NAMES.map((n) => `<button disabled data-name="${n}">${n}</button>`).join("");
+
+worker.onmessage = ({ data }) => {
+  if (data.stage) say(data.stage);
+  else if (data.ready) {
+    isReady = true;
+    document.querySelectorAll("button, input").forEach((b) => { b.disabled = false; });
+    say("Ready");
+  } else if (data.id === undefined) say("Could not start: " + data.error);
+  else { waiting.get(data.id)(data); waiting.delete(data.id); }
+};
+worker.onerror = (e) => say("Could not start: " + (e.message || "the Python runtime did not load"));
+
+const classify = (samples) => new Promise((done) => {
+  waiting.set(++ids, done);
+  worker.postMessage({ id: ids, samples });
+});
+
+async function show(samples) {
+  const r = await classify(samples);
+  if (r.error) return say("Could not read this clip: " + r.error);
+  const best = r.scores.indexOf(Math.max(...r.scores));
+  $("word").textContent = best === 10 ? "(silence)" : best === 11 ? "(another word)" : NAMES[best];
+  say(`${r.ms.toFixed(0)} ms${r.flat ? ", flat loudness: background rule applied" : ""}${mic ? ", listening" : ""}`);
+  document.querySelectorAll(".row").forEach((row, i) => {
+    row.classList.toggle("top", i === best);
+    row.querySelector("i").style.width = Math.min(100, Math.max(0, (r.scores[i] + 1) * 50)) + "%";
+    row.lastChild.textContent = r.scores[i].toFixed(2);
+  });
+  drawWave($("wave"), samples);
+  drawPicture($("heard"), r.heard);
+  drawPicture($("aligned"), r.aligned);
+}
+
+function drawWave(canvas, x) {
+  const w = canvas.width = canvas.clientWidth * 2, h = canvas.height = canvas.clientHeight * 2, c = canvas.getContext("2d");
+  const peak = x.reduce((a, v) => Math.max(a, Math.abs(v)), 1e-4);
+  c.fillStyle = "#7fd6c4";
+  for (let i = 0; i < w; i++) {
+    let lo = 0, hi = 0;
+    for (let k = Math.floor(i * x.length / w); k < (i + 1) * x.length / w; k++) { lo = Math.min(lo, x[k]); hi = Math.max(hi, x[k]); }
+    c.fillRect(i, h / 2 - hi / peak * h * .46, 1, Math.max(1, (hi - lo) / peak * h * .46));
+  }
+}
+
+function drawPicture(canvas, pic, bands = 40, frames = 101) {
+  canvas.width = frames; canvas.height = bands;
+  const c = canvas.getContext("2d"), image = c.createImageData(frames, bands);
+  const lo = Math.min(...pic), span = Math.max(...pic) - lo || 1;
+  for (let b = 0; b < bands; b++) for (let t = 0; t < frames; t++) {
+    const v = (pic[b * frames + t] - lo) / span, at = ((bands - 1 - b) * frames + t) * 4;
+    image.data.set([16 + 239 * v ** 2.2, 32 + 208 * v, 29 + 120 * v ** .8, 255], at);
+  }
+  c.putImageData(image, 0, 0);
+}
+
+async function resample(samples, rate) {
+  const length = Math.round(samples.length * RATE / rate), ctx = new OfflineAudioContext(1, length, RATE);
+  const buffer = ctx.createBuffer(1, samples.length, rate), node = ctx.createBufferSource();
+  buffer.copyToChannel(samples, 0);
+  node.buffer = buffer; node.connect(ctx.destination); node.start();
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+async function decode(bytes) {
+  const audio = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(bytes), mono = new Float32Array(audio.length);
+  for (let c = 0; c < audio.numberOfChannels; c++) audio.getChannelData(c).forEach((v, i) => { mono[i] += v / audio.numberOfChannels; });
+  return mono;
+}
+
+// Keep the last three seconds in 50 ms blocks. When a sound clearly above the background has its loudest block in the
+// middle of the last second, that second is one spoken word.
+class Trigger {
+  constructor(rate) { this.size = Math.round(rate / 20); this.blocks = []; this.rest = 0; this.part = []; }
+  push(samples) {
+    this.part.push(...samples);
+    let word = null;
+    while (this.part.length >= this.size) word = this.block(Float32Array.from(this.part.splice(0, this.size))) || word;
+    return word;
+  }
+  block(x) {
+    const mean = x.reduce((a, v) => a + v, 0) / x.length;
+    this.blocks.push({ x, level: Math.sqrt(x.reduce((a, v) => a + (v - mean) ** 2, 0) / x.length) });
+    if (this.blocks.length > 60) this.blocks.shift();
+    this.rest--;
+    if (this.blocks.length < 20 || this.rest > 0) return null;
+    const last = this.blocks.slice(-20), levels = last.map((b) => b.level), peak = Math.max(...levels);
+    const background = this.blocks.map((b) => b.level).sort((a, b) => a - b)[Math.floor(this.blocks.length / 5)];
+    if (levels.indexOf(peak) !== 10 || peak < .004 || peak < 3 * background) return null;
+    this.rest = 16;
+    const out = new Float32Array(20 * this.size);
+    last.forEach((b, i) => out.set(b.x, i * this.size));
+    return out;
+  }
+}
+
+const RECORDER = `registerProcessor("recorder", class extends AudioWorkletProcessor {
+  process([input]) { if (input[0]) this.port.postMessage(input[0].slice()); return true; } });`;
+
+async function startMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const ctx = new AudioContext(), url = URL.createObjectURL(new Blob([RECORDER], { type: "text/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  URL.revokeObjectURL(url);
+  const node = new AudioWorkletNode(ctx, "recorder"), trigger = new Trigger(ctx.sampleRate);
+  node.port.onmessage = async ({ data }) => {
+    const word = mic && trigger.push(data);
+    if (word) show(await resample(word, ctx.sampleRate));
+  };
+  ctx.createMediaStreamSource(stream).connect(node);
+  return () => { stream.getTracks().forEach((t) => t.stop()); ctx.close(); };
+}
+
+$("listen").onclick = async () => {
+  if (mic) { mic(); mic = null; say("Stopped"); }
+  else {
+    try { mic = await startMic(); say("Listening. Say one word at a time"); }
+    catch (e) { say("No microphone: " + e.message); }
+  }
+  $("listen").textContent = mic ? "Stop listening" : "Start listening";
+};
+$("file").onchange = async ({ target }) => {
+  if (!target.files[0]) return;
+  try { await show(await decode(await target.files[0].arrayBuffer())); }
+  catch (e) { say("This file could not be decoded as audio"); }
+  target.value = "";
+};
+$("samples").onclick = async ({ target }) => {
+  if (!target.dataset.name) return;
+  try {
+    const bytes = await (await fetch(`samples/${target.dataset.name}.wav`)).arrayBuffer();
+    const ctx = new AudioContext(), node = ctx.createBufferSource();
+    node.buffer = await ctx.decodeAudioData(bytes.slice(0));
+    node.connect(ctx.destination); node.onended = () => ctx.close(); node.start();
+    await show(await decode(bytes));
+  } catch (e) { say("The sample could not be played: " + e.message); }
+};
+</script>
+</html>

@@ -1,0 +1,10 @@
+program,training data,dev balanced accuracy
+gradient directions; 200 dims; polynomial,1x,94.61
+co-occurrence; 200 dims; polynomial,1x,94.89
+gradient directions; 280 dims; polynomial,1x,95.05
+both; 280 dims; polynomial,1x,95.19
+both; 280 dims; polynomial,5x,95.24
+both; 340 dims; polynomial,5x,95.69
+both; 340 dims; polynomial; flat-loudness rule,5x,95.78
+released model (rewritten code; refitted),5x,95.69
+both; all dims; RBF kernel ridge; about 870 MB; phonetic rules; flat-loudness rule,5x,96.18
